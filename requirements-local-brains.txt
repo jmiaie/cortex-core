@@ -1,0 +1,11 @@
+# Path-install sibling clones of Locus and OMPA so the real-engine tests and
+# `cortex bench --engines real` run. Layout (this file lives in the cortex repo root):
+#
+#   ../locus   github.com/jmiaie/locus   distribution name: locus-rag
+#   ../ompa    github.com/jmiaie/ompa
+#
+# Do not `pip install locus` — that name on PyPI is an unrelated project.
+# `cortex[locus]` depends on the distribution `locus-rag`.
+-e ../locus
+-e ../ompa
+-e .[dev]

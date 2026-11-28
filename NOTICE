@@ -1,0 +1,10 @@
+Cortex
+Copyright 2026 jmiaie
+
+This product includes software developed by jmiaie. Licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+Cortex integrates with the following projects through their documented
+interfaces and does not include their code: Locus (jmiaie/locus), OMPA
+(jmiaie/ompa), Pliamem, and, as integration targets, OpenClaw, GBrain and
+Hermes. Each is the work of its own authors and is used under its own license.

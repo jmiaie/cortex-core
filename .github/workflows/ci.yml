@@ -1,0 +1,89 @@
+name: CI
+
+# lint + test: core only (stdlib runtime, no Locus/OMPA, no secrets). Tests that
+# need the real engines skip there. The MCP conformance tests need the official
+# SDK, a test-only dependency, and run on every Python version.
+# real-engines: installs Locus and OMPA from their public repos at pinned
+# commits, requires zero skips, and prints the stub and real bench tables.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ruff==0.17.1
+      - run: ruff check .
+
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: python -m pip install -e ".[dev,conformance]"
+      - run: python -m pytest -q
+
+  real-engines:
+    name: Real engines (Locus + OMPA)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Bump deliberately: a moving ref would let an engine change shift bench
+      # numbers without any change in this repo. Only the engines are pinned;
+      # OMPA's own dependencies still resolve to their latest releases.
+      LOCUS_REF: d000d95afa0db02253bfe092dfd696e47613002e  # locus-rag 1.2.0
+      OMPA_REF: a6e14ac69631e2ac451c8958c136929675b1a99b   # ompa 1.1.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: |
+          python -m pip install -e ".[dev,conformance]" \
+            "locus-rag @ git+https://github.com/jmiaie/locus@${LOCUS_REF}" \
+            "ompa @ git+https://github.com/jmiaie/ompa@${OMPA_REF}"
+      - name: Tests (no skips allowed)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs | tee pytest.out
+          if grep -Eq "[0-9]+ skipped" pytest.out; then
+            echo "::error::tests were skipped although both engines are installed"
+            exit 1
+          fi
+      - name: Bench (synthetic corpus, stub and real)
+        run: python -m cortex.bench --engines both
+      - name: Bench (real-text corpus, real engines)
+        run: python -m cortex.bench --corpus stdlib --engines real

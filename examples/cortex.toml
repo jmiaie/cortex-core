@@ -1,0 +1,213 @@
+# cortex deployment config. Every key the loader reads appears here. A value
+# that is not commented out is the DEFAULT, except where the comment says
+# otherwise; a commented-out line is an option with an example value, not the
+# default. Relative paths are relative to this file.
+#
+#   cp examples/cortex.toml cortex.toml      start from a copy
+#   cortex check --config cortex.toml --recall "a question"   validate it, run one query
+#   cortex serve --config cortex.toml        HTTP: /recall, /mcp, /health, ...
+#   cortex mcp   --config cortex.toml        MCP over stdin/stdout, for an agent
+#
+# Unknown keys are errors, and nothing here takes a secret: bearer tokens live
+# in their own file (tokens_file below; `cortex token` makes one).
+
+# ── how `cortex serve` listens ───────────────────────────────────────────
+[server]
+host = "127.0.0.1"
+port = 8765
+streaming = false            # also serve POST /recall/stream (SSE)
+mcp = true                   # also serve POST /mcp
+allowed_origins = []         # browser origins allowed at /mcp; none by default. Exact
+                             # "scheme://host[:port]": no wildcard, no path, no trailing slash
+# allowed_hosts = ["cortex.example.com"]  # behind a proxy that forwards its own host name.
+                               # Without auth on a loopback address, /mcp only answers Host:
+                               # localhost and friends (DNS-rebinding protection); a proxy
+                               # needs its public name listed. Once any are listed the check
+                               # applies whatever the address or auth.
+# tokens_file = "tokens.json"  # bearer tokens -> principals (format: README, "Auth"). Without
+                               # one, anyone who can reach the port can call it, so `cortex serve`
+                               # refuses any address but a loopback one. --tokens-file and
+                               # $CORTEX_TOKENS_FILE override this.
+tokens_reload_s = 1.0        # a changed tokens file is applied within this many seconds, without a
+                             # restart: rotate a token by giving a principal two, then drop the old
+                             # one; revoke by removing it. A file that does not parse is ignored and
+                             # logged (so a typo made while revoking leaves the token valid: run
+                             # `cortex check --tokens-file new.json` first, and replace the file
+                             # atomically, by renaming a new one over it). 0 reads it once.
+# tokens_max_stale_s = 300   # fail closed: if the tokens file stays unusable this long, refuse EVERY
+                             # token until it is fixed. It bounds how long a token revoked in a
+                             # broken edit stays valid; the price is that a broken (or deleted)
+                             # file becomes an outage, for the admin too. Off by default.
+max_connections = 256        # open connections held at once. When full, a connection that has not
+                             # finished sending its request makes room for a new one (a slow or
+                             # silent client cannot lock the others out); with none to cut, new
+                             # connections get 503 + Retry-After. 0 means no cap, and also turns off
+                             # the 20 s limit on how long a request may take to arrive and the
+                             # connection metrics.
+# rate_limit_per_s = 5       # recalls per second per caller (the principal; with no tokens, the
+                             # client's address, which behind a reverse proxy is everyone's).
+                             # Charged for /recall, /recall/stream and each tools/call of /mcp,
+                             # not for the handshake, /health, /tools or /metrics. Over it: 429 +
+                             # Retry-After. Off by default.
+# rate_limit_burst = 10      # recalls a caller may make at once (default: twice the rate, at
+                             # least 5). A batch of tool calls is charged its size
+                             # (at most 16).
+# max_inflight_per_caller = 4 # recalls one caller (a principal, or an address) may have running at
+                             # once, so one tenant cannot hold every connection with slow ones. Over
+                             # it: 429 + Retry-After. 0 (the default) means no limit.
+# [server.callers.ops]       # limits for one principal instead of the server's (needs tokens to mean
+                             # anything). A key left out is the server's; 0 means no limit for this
+                             # caller, so a monitoring tool is not refused by the limit it watches.
+# rate_limit_per_s = 0      # (a burst here would be an error: there is no rate to give it to)
+# max_inflight_per_caller = 8
+
+# ── how `cortex mcp` runs ────────────────────────────────────────────────
+[mcp]
+# principal = "me"           # who every call over stdio runs as (default: nobody)
+workers = 8                  # tool calls that may run at once
+progress = true              # (also for POST /mcp) a call that carries a progress token is told once
+                             # when the first stores have answered and more are being asked, before
+                             # its result: counts only, never text from a store. Over HTTP that
+                             # answer is an event stream, for a client whose Accept names
+                             # text/event-stream. false ignores the token.
+
+# ── the router ───────────────────────────────────────────────────────────
+[router]
+timeout_s = 5.0              # per brain
+# max_workers = 64           # brain calls at once, across all requests (default: 32, or
+                             # four per brain if that is more)
+sanitize_output = false      # wrap recalled text for a model on the JSON endpoints too
+log_queries = false          # put the query text in telemetry (default: a hash and a length)
+# cache_ttl_s = 60           # cache identical recalls for this long
+# cache_max_size = 1000
+# strict_tenants = true      # refuse a principal with no [tenants.<principal>]
+# allow_force_modes = ["ops"]  # who may use gate = "force_fanout" / "off" and
+                               # accuracy_hint = "high". Omit: everyone. []: no one.
+# strict_tenants: with it, a principal that has no [tenants.<principal>] below is
+# refused with an error, the principal `cortex mcp --principal` runs as included.
+
+# ── the gate: when to spend extra calls ──────────────────────────────────
+[gate]
+enabled = true               # false: no gate. The fallback below then decides what to ask
+tau_low = 0.6                # a first answer clearer than this is not cross-checked
+tau_high = 1.0               # ... with accuracy_hint = "high", not below this one
+match_strength = true        # scale the first answer's clarity by how many of the query's words the
+                             # winning hit contains (brains that match words: Locus, OMPA). It can
+                             # only lower the signal, so false = fewer escalations on queries worded
+                             # unlike your documents, and more wrong stops. docs/BENCH.md has numbers.
+fallback = "fanout_all"      # asked when there is no gate (enabled = false, or a call with
+                             # gate = "off"): every brain, or "single:<brain>"
+# The gate refers to brains BY NAME. These are the names of the demo brains
+# below; with differently named brains, set them or the gate will not find them.
+cheap_tier = ["locus", "kg"]
+[gate.authoritative]         # intent -> the one brain to ask alone
+relational = "kg"
+synthesis = "ompa"
+
+# ── trust: which tier an origin belongs to ───────────────────────────────
+# Omit this table to use cortex's built-in rules: kg/*, people/*, notes/*, docs/*
+# are internal; shared/* is shared; email/* and web/* are external; anything else
+# is untrusted. A table given here is the WHOLE policy: the first rule that
+# matches wins, then `default`. `extend_defaults` keeps the built-in rules after
+# yours. The default of extend_defaults is false; this example turns it on.
+[trust]
+default = "untrusted"
+extend_defaults = true
+[[trust.rules]]
+pattern = "notes/*"          # fnmatch against the origin
+tier = "internal"            # system | internal | shared | external | untrusted
+[[trust.rules]]
+pattern = "web/*"
+tier = "external"
+
+# ── brains ───────────────────────────────────────────────────────────────
+# The table name is the brain's name. kinds:
+#   locus   Locus engine (pip install locus-rag). Answers from a store you have
+#           already indexed with Locus; the store must exist (or set create = true).
+#   ompa    OMPA engine (pip install ompa). Reads the vault folder, which must exist
+#           (or set create = true). Opening it may add OMPA's own .palace/ index.
+#   python  your own class: class = "package.module:Name", args = { ... }. It must
+#           subclass cortex.adapters.base.Brain and implement
+#           search(self, query, limit=5) -> list[Result]; Result(id, text, score, origin),
+#           higher score = better. A module next to this file is found automatically.
+#   mcp     another MCP server as a brain (GBrain's `gbrain serve`, another cortex): cortex
+#           calls one of its tools with the query. Third-party content: see below.
+#   demo-locus, demo-ompa, demo-kg   three sample documents, for trying this out
+# Any kind: trust, lineage, competence (below). A brain's `trust` is the MOST
+# trusted tier it may surface: a python brain defaults to "untrusted", so set
+# trust = "internal" for first-party content or its results are dropped.
+[brains.locus]
+kind = "demo-locus"
+# kind = "locus"
+# store_path = ".locus"      # create = false   use_links = true   use_cache = true
+# origin_root = "vault"      # make doc paths relative to this   mode = "bm25" | "hybrid"
+# origin_prefix = ""         # "web/" puts a brain's results under the external tier
+# trust = "internal"         # the most trusted tier this brain may surface
+# lineage = "vault"          # brains over the same corpus share a lineage
+# match_strength = "none"    # "lexical" | "none": measure how many of the query's words a hit
+                             # contains. Locus and OMPA do (default); a brain that matches
+                             # meaning, or your own class, does not unless you say "lexical"
+# [brains.locus.competence]  # 0..1 per intent: factual relational conceptual synthesis ambiguous
+# factual = 0.9
+
+[brains.ompa]
+kind = "demo-ompa"
+# kind = "ompa"
+# vault_path = "vault"       # required; must exist unless create = true
+# vaults = ["other-vault"]   # more vaults to search   hybrid = true   wing = "..."   room = "..."
+
+[brains.kg]
+kind = "demo-kg"
+
+# another MCP server as a brain (docs/INTEGRATIONS.md, "The other direction"). Its results
+# are third-party content: the trust ceiling is "external", and every origin is put under
+# origin_prefix (default "<name>/") so it cannot look like your own notes/* or people/*.
+# [brains.gbrain]
+# kind = "mcp"
+# command = ["gbrain", "serve"]  # a server cortex starts (found on PATH now; no shell), OR
+# url = "https://memory.example.com/mcp"   # one it reaches. Exactly one of the two.
+# tool = "search"                # required: the server's retrieval tool
+# query_arg = "query"            # the argument that takes the query   limit_arg = "limit"
+# arguments = { space = "work" } # other fixed arguments for the tool
+# results_path = "results"       # where the rows are in the answer   text_field = "chunk_text"
+# origin_field = "slug"          # score_field = "score"   id_field = "slug"
+# origin_prefix = "gbrain/"      # trust rules for this source match this prefix
+# env = { GBRAIN_HOME = "/data/gbrain" }   # for a started server; NOT secrets (refused)
+# env_pass = ["HOME"]            # copy these from cortex's environment; nothing else is inherited
+# cwd = "."                      # where the server runs (default: this file's directory)
+# token_env = "GBRAIN_TOKEN"     # for url = ...: the NAME of the variable holding a bearer token
+# protocol = "handshake"         # or "stateless" (2026-07-28) or "auto"
+# timeout_s = 5.0                # per call; keep it at or under [router] timeout_s
+# connect_timeout_s = 30.0       # a slow-starting server, once
+# max_response_bytes = 2097152
+# allow_writes = false           # true: call a tool the server marks as not read-only
+# check_tool = true              # false: skip the tool list (for a server that hides tools it answers)
+# failure_threshold = 3          # failures in a row, then skipped for cooldown_s
+# cooldown_s = 30.0
+# trust = "external"             # the default for this kind; "internal" only for your own service
+
+# a brain of your own:
+# [brains.mine]
+# kind = "python"
+# class = "mybrains:Mine"
+# trust = "internal"
+# args = { data_file = "/abs/path/data.json" }   # passed to your class as is: paths here
+#                                                # are NOT relative to this file
+
+# ── per-tenant overrides, keyed by principal ─────────────────────────────
+# A tenant inherits the router's gate key by key (set only what differs) and
+# replaces the router's trust policy whole. Tenants share the same brains.
+# [tenants.acme.gate]
+# tau_low = 0.4
+# [tenants.acme.trust]
+# default = "untrusted"
+# [[tenants.acme.trust.rules]]
+# pattern = "notes/*"
+# tier = "shared"
+
+# ── where decisions are recorded ─────────────────────────────────────────
+[telemetry]
+# jsonl = "events.jsonl"
+# sqlite = "events.db"
+metrics = false              # collect Prometheus metrics, served at /metrics. With a tokens file
+                             # only an admin principal may read it; without one it is open.
